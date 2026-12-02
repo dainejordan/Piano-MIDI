@@ -1,0 +1,634 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>MIDI Piano Player</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Lato:wght@400;700;900&family=Nunito+Sans:wght@700;800&display=swap" rel="stylesheet" />
+<script src="https://cdn.jsdelivr.net/npm/tone@15.1.22/build/Tone.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tonejs/midi@2.0.28/build/Midi.js"></script>
+<style>
+  /* Practice with Jonny colours */
+  :root {
+    --brand: #1ab1db;
+    --brand-light: #60cefb;
+    --brand-deep: #0462a4;
+    --orange: #fe8c25;
+    --navy: #2d3446;
+    --ink: #19191d;
+    --page: #111215;
+    --panel: #1d1f24;
+    --line: #2c2f36;
+    --text: #eef0f3;
+    --muted: #9aa1ad;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body {
+    background: var(--page);
+    color: var(--text);
+    font-family: "Lato", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    min-height: 100vh;
+  }
+  .wrap { max-width: 1440px; margin: 0 auto; padding: 28px 24px 40px; }
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 18px; }
+  .kicker { color: var(--brand); font-weight: 900; font-size: 12px; letter-spacing: .14em; text-transform: uppercase; }
+  h1 { font-family: "Nunito Sans", "Lato", sans-serif; font-weight: 800; font-size: 28px; margin: 4px 0 0; }
+  .file-name { color: var(--muted); font-size: 14px; max-width: 60ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  /* Transport */
+  .transport {
+    display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 14px 14px 0 0;
+    padding: 12px 16px;
+  }
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    height: 40px; padding: 0 16px; border-radius: 999px; border: 1px solid var(--line);
+    background: #262931; color: var(--text); font: 700 14px "Lato", sans-serif; cursor: pointer;
+    transition: background .15s, border-color .15s, opacity .15s;
+  }
+  .btn:hover:not(:disabled) { background: #2f333c; }
+  .btn:disabled { opacity: .35; cursor: default; }
+  .btn.round { width: 44px; height: 44px; padding: 0; }
+  .btn.primary { background: var(--brand); border-color: var(--brand); color: #fff; }
+  .btn.primary:hover:not(:disabled) { background: #14a0c8; }
+  .btn svg { width: 18px; height: 18px; fill: currentColor; }
+  .seek { flex: 1 1 260px; display: flex; align-items: center; gap: 10px; min-width: 200px; }
+  .time { font-variant-numeric: tabular-nums; font-size: 13px; color: var(--muted); min-width: 40px; text-align: center; }
+  .ctrl { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+  .ctrl output { color: var(--text); font-variant-numeric: tabular-nums; min-width: 38px; }
+  input[type=range] { accent-color: var(--brand); }
+  .seek input { flex: 1; }
+  .ctrl input[type=range] { width: 96px; }
+  .toggle { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; font-size: 13px; color: var(--muted); }
+  .toggle input { accent-color: var(--brand); width: 16px; height: 16px; }
+  .pedal { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; }
+  .pedal i { width: 9px; height: 9px; border-radius: 50%; background: #3a3d45; transition: background .08s, box-shadow .08s; }
+  .pedal.on i { background: var(--orange); box-shadow: 0 0 8px var(--orange); }
+
+  /* ---------- Keyboard (matched to the reference image) ---------- */
+  .kb-scroll {
+    overflow-x: auto; overflow-y: hidden; background: #0b0b0c;
+    border: 1px solid var(--line); border-top: 0; border-radius: 0 0 14px 14px;
+    scrollbar-width: thin;
+  }
+  .kb-inner { min-width: 980px; }
+  /* Falling notes */
+  .roll { display: block; width: 100%; height: clamp(220px, 42vh, 420px); background: #0d0e10; }
+  .keyboard {
+    position: relative; width: 100%;
+    aspect-ratio: 2000 / 305;
+    background: #0b0b0c;
+    user-select: none; -webkit-user-select: none; touch-action: none;
+  }
+  /* The black fallboard across the top */
+  .fallboard {
+    position: absolute; left: 0; right: 0; top: 0; height: 18.5%;
+    background: linear-gradient(to bottom, #2b2e30 0%, #1c1e20 45%, #101112 100%);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.06), 0 3px 6px rgba(0,0,0,.65);
+    z-index: 4;
+  }
+  .fallboard::after { /* the felt line where the keys go under */
+    content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 3px;
+    background: linear-gradient(to bottom, #050505, #000);
+  }
+  .keys { position: absolute; left: 0; right: 0; top: 18.5%; bottom: 1.6%; }
+  .keyboard::after { /* the thin dark rail along the bottom */
+    content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 1.6%;
+    background: linear-gradient(to bottom, #1b1b1d, #050505);
+  }
+  .key { position: absolute; top: 0; cursor: pointer; }
+  .white {
+    height: 100%;
+    background: linear-gradient(to bottom, #d9d9d9 0%, #ececec 4%, #f7f7f7 18%, #fbfbfb 70%, #f4f4f4 96%, #e3e3e3 100%);
+    border-left: 1px solid #d3d3d3;
+    border-right: 1px solid #b9b9b9;
+    border-radius: 0 0 2px 2px;
+    box-shadow: inset 0 -2px 0 rgba(0,0,0,.06);
+    z-index: 1;
+  }
+  .white::before { /* soft shade where the fallboard meets the key */
+    content: ""; position: absolute; left: 0; right: 0; top: 0; height: 14%;
+    background: linear-gradient(to bottom, rgba(0,0,0,.18), rgba(0,0,0,0));
+    pointer-events: none;
+  }
+  .black {
+    height: 66%;
+    background: linear-gradient(to bottom, #0d0d0d 0%, #1b1b1b 8%, #222 60%, #1a1a1a 90%, #111 100%);
+    border-radius: 0 0 3px 3px;
+    box-shadow:
+      inset 1px 0 0 rgba(255,255,255,.07),
+      inset -1px 0 0 rgba(255,255,255,.04),
+      2px 3px 4px rgba(0,0,0,.35),
+      4px 8px 14px rgba(0,0,0,.18);
+    z-index: 3;
+  }
+  .black::after { /* the lighter front face at the tip of each black key */
+    content: ""; position: absolute; left: 6%; right: 6%; bottom: 0; height: 7%;
+    background: linear-gradient(to bottom, #3a3a3a, #4a4a4a 60%, #2c2c2c);
+    border-radius: 0 0 2px 2px;
+  }
+  /* Played keys */
+  .white.on { background: #00A5FF; box-shadow: none; }
+  .white.on::before { display: none; }
+  .black.on { background: #00A5FF; box-shadow: 2px 3px 4px rgba(0,0,0,.35); }
+  .black.on::after { display: none; }
+  .roll.hidden { display: none; }
+  .octave-mark {
+    position: absolute; bottom: 4%; left: 0; right: 0; text-align: center;
+    font: 700 10px "Lato", sans-serif; color: #a9a9a9; pointer-events: none;
+  }
+  .white.on .octave-mark { color: rgba(255,255,255,.9); }
+  /* Note names over played keys, set in the fallboard */
+  .labels { position: absolute; inset: 0; pointer-events: none; z-index: 5; }
+  .label {
+    position: absolute; transform: translateX(-50%); color: #fff; font-weight: 700; white-space: nowrap;
+    text-shadow: 0 1px 3px rgba(0,0,0,.8); line-height: 1;
+  }
+
+  /* Drop zone / empty state */
+  .drop {
+    margin-top: 18px; border: 1.5px dashed #3a3e47; border-radius: 14px; padding: 22px;
+    text-align: center; color: var(--muted); font-size: 14px; transition: border-color .15s, background .15s;
+  }
+  .drop strong { color: var(--text); }
+  body.dragging .drop { border-color: var(--brand); background: rgba(26,177,219,.07); }
+
+  .tracks { margin-top: 18px; display: none; }
+  .tracks.show { display: block; }
+  .tracks h2 { font: 800 13px "Nunito Sans", sans-serif; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); margin: 0 0 10px; }
+  .track-list { display: flex; flex-wrap: wrap; gap: 8px; }
+  .track {
+    display: inline-flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 10px;
+    background: var(--panel); border: 1px solid var(--line); font-size: 13px; cursor: pointer; user-select: none;
+  }
+  .track input { accent-color: var(--brand); }
+  .track small { color: var(--muted); }
+  .status { margin-top: 10px; font-size: 13px; color: var(--muted); min-height: 1.2em; }
+
+  @media (max-width: 640px) {
+    .wrap { padding: 18px 16px 32px; }
+    h1 { font-size: 22px; }
+    .ctrl input[type=range] { width: 72px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <div class="kicker">Practice with Jonny</div>
+      <h1>MIDI Piano Player</h1>
+    </div>
+    <div class="file-name" id="fileName">No file loaded</div>
+  </header>
+
+  <div class="transport">
+    <button class="btn" id="openBtn" title="Open a MIDI file">
+      <svg viewBox="0 0 24 24"><path d="M10 4l2 2h8a2 2 0 012 2v10a2 2 0 01-2 2H4a2 2 0 01-2-2V6a2 2 0 012-2h6z"/></svg>
+      Open MIDI
+    </button>
+    <input type="file" id="fileInput" accept=".mid,.midi,audio/midi,audio/x-midi" hidden />
+    <button class="btn round primary" id="playBtn" title="Play (Space)" disabled>
+      <svg viewBox="0 0 24 24" id="playIcon"><path d="M8 5v14l11-7z"/></svg>
+    </button>
+    <button class="btn round" id="stopBtn" title="Back to start" disabled>
+      <svg viewBox="0 0 24 24"><path d="M6 6h12v12H6z"/></svg>
+    </button>
+    <div class="seek">
+      <span class="time" id="curTime">0:00</span>
+      <input type="range" id="seek" min="0" max="1000" value="0" step="1" disabled aria-label="Position" />
+      <span class="time" id="durTime">0:00</span>
+    </div>
+    <label class="ctrl">Tempo <input type="range" id="tempo" min="25" max="200" value="100" step="5" /><output id="tempoOut">100%</output></label>
+    <label class="ctrl">Volume <input type="range" id="volume" min="0" max="100" value="80" /></label>
+    <label class="toggle"><input type="checkbox" id="names" checked /> Note names</label>
+    <label class="toggle"><input type="checkbox" id="falling" checked /> Falling notes</label>
+    <span class="pedal" id="pedal"><i></i>Pedal</span>
+  </div>
+
+  <div class="kb-scroll">
+    <div class="kb-inner">
+      <canvas class="roll" id="roll"></canvas>
+      <div class="keyboard" id="keyboard">
+        <div class="fallboard"><div class="labels" id="labels"></div></div>
+        <div class="keys" id="keys"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="drop" id="drop">Drop a <strong>.mid</strong> file anywhere on this page, or use <strong>Open MIDI</strong>. You can also click the keys or play a connected MIDI keyboard.</div>
+  <div class="status" id="status">Loading piano sounds…</div>
+
+  <div class="tracks" id="tracks">
+    <h2>Tracks</h2>
+    <div class="track-list" id="trackList"></div>
+  </div>
+</div>
+
+<script>
+(() => {
+  const LOW = 21, HIGH = 108;           // A0 to C8
+  const NOTE_NAMES = ["C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B"];
+  const SAMPLE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+  const isBlack = m => [1, 3, 6, 8, 10].includes(m % 12);
+  const toneName = m => SAMPLE_NAMES[m % 12] + (Math.floor(m / 12) - 1);
+  const $ = id => document.getElementById(id);
+
+  // ---------- Sound (same Salamander piano + reverb as the app) ----------
+  const reverb = new Tone.Reverb({ decay: 2.5, wet: 0.2 }).toDestination();
+  const urls = {};
+  ["A0", "C1", "D#1", "F#1", "A1", "C2", "D#2", "F#2", "A2", "C3", "D#3", "F#3", "A3", "C4", "D#4", "F#4", "A4",
+   "C5", "D#5", "F#5", "A5", "C6", "D#6", "F#6", "A6", "C7", "D#7", "F#7", "A7", "C8"]
+    .forEach(n => urls[n] = n.replace("#", "s") + ".mp3");
+  let samplesReady = false;
+  const sampler = new Tone.Sampler({
+    urls, release: 1, baseUrl: "https://tonejs.github.io/audio/salamander/",
+    onload: () => { samplesReady = true; setStatus(midiData ? "" : "Piano ready."); },
+    onerror: () => setStatus("Couldn't load the piano sounds (check your internet connection)."),
+  }).connect(reverb);
+  const setVolume = v => { Tone.getDestination().volume.value = v <= 0 ? -Infinity : -5 + 20 * Math.log10(v / 100); };
+  setVolume(80);
+  const ctxNow = () => Tone.getContext().currentTime;
+
+  // ---------- Keyboard ----------
+  const keysEl = $("keys"), labelsEl = $("labels");
+  const keyEls = new Map();
+  const whiteCount = (() => { let n = 0; for (let m = LOW; m <= HIGH; m++) if (!isBlack(m)) n++; return n; })();
+  const W = 100 / whiteCount;      // white key width, % of keyboard
+  const BW = W * 0.58;             // black key width
+  // Black keys sit a little off-centre in each group, as on a real piano
+  const BLACK_SHIFT = { 1: -0.14, 3: 0.14, 6: -0.18, 8: 0, 10: 0.18 };
+  const centers = new Map();       // each key's centre, % of keyboard width
+  const geom = new Map();          // each key's left edge and width, % of keyboard width
+  let wi = 0;
+  for (let m = LOW; m <= HIGH; m++) {
+    const el = document.createElement("div");
+    el.dataset.midi = m;
+    if (isBlack(m)) {
+      const left = wi * W - BW / 2 + BLACK_SHIFT[m % 12] * BW;
+      el.className = "key black";
+      el.style.left = left + "%"; el.style.width = BW + "%";
+      centers.set(m, left + BW / 2);
+      geom.set(m, { left, width: BW });
+    } else {
+      el.className = "key white";
+      el.style.left = wi * W + "%"; el.style.width = W + "%";
+      geom.set(m, { left: wi * W, width: W });
+      if (m % 12 === 0) { const mark = document.createElement("span"); mark.className = "octave-mark"; mark.textContent = "C" + (m / 12 - 1); el.appendChild(mark); }
+      centers.set(m, (wi + 0.5) * W);
+      wi++;
+    }
+    keysEl.appendChild(el);
+    keyEls.set(m, el);
+  }
+
+  // What's lit: notes from playback and from the player (mouse / MIDI keyboard), counted so overlaps stay lit
+  const playbackOn = new Map(), liveOn = new Map();
+  let showNames = true, litDirty = true;
+  const bump = (map, m, d) => { const n = (map.get(m) || 0) + d; if (n <= 0) map.delete(m); else map.set(m, n); litDirty = true; };
+  let lastLit = new Set();
+  function renderLit() {
+    if (!litDirty) return;
+    litDirty = false;
+    const lit = new Set([...playbackOn.keys(), ...liveOn.keys()]);
+    lastLit.forEach(m => { if (!lit.has(m)) keyEls.get(m)?.classList.remove("on"); });
+    lit.forEach(m => { if (!lastLit.has(m)) keyEls.get(m)?.classList.add("on"); });
+    lastLit = lit;
+    renderLabels(lit);
+  }
+  // Names over played keys: full size, or two smaller rows (black keys on top) where names would run together
+  function renderLabels(lit) {
+    labelsEl.textContent = "";
+    if (!showNames || lit.size === 0) return;
+    const kbW = $("keyboard").offsetWidth, fbH = labelsEl.offsetHeight;
+    const notes = [...lit].sort((a, b) => a - b);
+    const px = c => c / 100 * kbW;
+    const full = Math.max(11, Math.min(20, fbH * 0.42)), small = Math.max(9, full * 0.7);
+    const crowded = notes.some((m, i) => i > 0 && px(centers.get(m)) - px(centers.get(notes[i - 1])) < full * 1.6);
+    notes.forEach(m => {
+      const el = document.createElement("div");
+      el.className = "label";
+      el.textContent = NOTE_NAMES[m % 12];
+      el.style.left = centers.get(m) + "%";
+      if (!crowded) { el.style.fontSize = full + "px"; el.style.top = (fbH - full) / 2 + "px"; }
+      else { el.style.fontSize = small + "px"; el.style.top = (isBlack(m) ? fbH * 0.12 : fbH * 0.56) + "px"; }
+      labelsEl.appendChild(el);
+    });
+  }
+  new ResizeObserver(() => { litDirty = true; }).observe($("keyboard"));
+
+  // Playing the keys by hand
+  async function ensureAudio() { if (Tone.getContext().state !== "running") await Tone.start(); }
+  const live = new Map();   // pointer id -> midi
+  function liveDown(m, vel = 0.7) { ensureAudio(); if (samplesReady) sampler.triggerAttack(toneName(m), Tone.immediate(), vel); bump(liveOn, m, 1); }
+  function liveUp(m) { if (samplesReady) sampler.triggerRelease(toneName(m), Tone.immediate()); bump(liveOn, m, -1); }
+  keysEl.addEventListener("pointerdown", e => {
+    const k = e.target.closest(".key"); if (!k) return;
+    e.preventDefault();
+    const m = +k.dataset.midi; live.set(e.pointerId, m); liveDown(m);
+    keysEl.setPointerCapture?.(e.pointerId);
+  });
+  keysEl.addEventListener("pointermove", e => {
+    if (!live.has(e.pointerId)) return;
+    const k = document.elementFromPoint(e.clientX, e.clientY)?.closest?.(".key");
+    const m = k ? +k.dataset.midi : null;
+    if (m !== null && m !== live.get(e.pointerId)) { liveUp(live.get(e.pointerId)); live.set(e.pointerId, m); liveDown(m); }
+  });
+  const endPointer = e => { if (live.has(e.pointerId)) { liveUp(live.get(e.pointerId)); live.delete(e.pointerId); } };
+  keysEl.addEventListener("pointerup", endPointer);
+  keysEl.addEventListener("pointercancel", endPointer);
+
+  // A connected MIDI keyboard
+  if (navigator.requestMIDIAccess) {
+    navigator.requestMIDIAccess().then(access => {
+      const hook = input => input.onmidimessage = ({ data }) => {
+        const cmd = data[0] & 0xf0, note = data[1], vel = data[2];
+        if (cmd === 0x90 && vel > 0) liveDown(note, vel / 127);
+        else if (cmd === 0x80 || (cmd === 0x90 && vel === 0)) liveUp(note);
+      };
+      access.inputs.forEach(hook);
+      access.onstatechange = e => { if (e.port.type === "input" && e.port.state === "connected") hook(e.port); };
+    }).catch(() => {});
+  }
+
+  // ---------- MIDI file playback ----------
+  let midiData = null, tracks = [], notes = [], pedalEvents = [], duration = 0, maxNoteLen = 0, rollDirty = true;
+  let playing = false, rate = 1, songPos = 0, anchorSong = 0, anchorCtx = 0;
+  let nextIdx = 0, pendingReleases = [], keyEvents = [], keyIdx = 0, timer = null;
+  const LOOKAHEAD = 0.25;   // seconds of audio scheduled ahead
+
+  const songAt = t => anchorSong + (t - anchorCtx) * rate;
+  const ctxAt = s => anchorCtx + (s - anchorSong) / rate;
+  const fmt = s => { s = Math.max(0, Math.floor(s)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
+
+  function loadMidi(buffer, name) {
+    let midi;
+    try { midi = new Midi(buffer); } catch (err) { setStatus("That file couldn't be read as a MIDI file."); return; }
+    stop();
+    midiData = midi;
+    tracks = midi.tracks.map((t, i) => ({
+      index: i, name: t.name || t.instrument?.name || `Track ${i + 1}`, channel: t.channel,
+      count: t.notes.length, enabled: t.notes.length > 0 && t.channel !== 9, // percussion off by default
+      notes: t.notes, pedal: (t.controlChanges[64] || []).map(c => ({ time: c.time, down: c.value >= 0.5 })),
+    })).filter(t => t.count > 0);
+    duration = midi.duration;
+    $("fileName").textContent = name;
+    $("durTime").textContent = fmt(duration);
+    ["playBtn", "stopBtn", "seek"].forEach(id => $(id).disabled = false);
+    $("drop").style.display = "none";
+    renderTracks();
+    buildNotes();
+    seekTo(0);
+    setStatus(samplesReady ? "" : "Loading piano sounds…");
+  }
+
+  // Combine the enabled tracks into one list, holding notes on while the sustain pedal is down
+  function buildNotes() {
+    const all = [];
+    pedalEvents = [];
+    tracks.filter(t => t.enabled).forEach(t => {
+      const ped = t.pedal.slice().sort((a, b) => a.time - b.time);
+      pedalEvents.push(...ped);
+      const pedalUpAfter = time => {
+        let down = false;
+        for (const p of ped) {
+          if (p.time <= time) { down = p.down; continue; }
+          if (down && !p.down) return p.time;
+          down = p.down;
+        }
+        return down ? duration + 2 : time;
+      };
+      t.notes.forEach(n => {
+        const end = n.time + Math.max(n.duration, 0.03);
+        all.push({ midi: n.midi, start: n.time, keyEnd: end, soundEnd: Math.max(end, pedalUpAfter(end)), vel: n.velocity });
+      });
+    });
+    all.sort((a, b) => a.start - b.start || a.midi - b.midi);
+    // A key struck again cuts off its earlier sound (as the hammer re-strikes the same string)
+    const lastByPitch = new Map();
+    all.forEach(n => {
+      const prev = lastByPitch.get(n.midi);
+      if (prev && prev.soundEnd > n.start) prev.soundEnd = Math.max(prev.start + 0.02, n.start - 0.005);
+      lastByPitch.set(n.midi, n);
+    });
+    notes = all.filter(n => n.midi >= LOW && n.midi <= HIGH);
+    maxNoteLen = notes.reduce((mx, n) => Math.max(mx, n.keyEnd - n.start), 0);
+    rollDirty = true;
+    pedalEvents.sort((a, b) => a.time - b.time);
+    // Key-light changes in time order
+    keyEvents = [];
+    notes.forEach(n => { keyEvents.push({ t: n.start, m: n.midi, d: 1 }); keyEvents.push({ t: n.keyEnd, m: n.midi, d: -1 }); });
+    keyEvents.sort((a, b) => a.t - b.t || a.d - b.d);
+  }
+
+  function renderTracks() {
+    const list = $("trackList");
+    list.textContent = "";
+    tracks.forEach(t => {
+      const label = document.createElement("label");
+      label.className = "track";
+      const box = document.createElement("input");
+      box.type = "checkbox"; box.checked = t.enabled;
+      box.onchange = () => { t.enabled = box.checked; const wasPlaying = playing; const at = currentPos(); pause(); buildNotes(); seekTo(at); if (wasPlaying) play(); };
+      const span = document.createElement("span");
+      span.textContent = t.name;
+      const small = document.createElement("small");
+      small.textContent = `${t.count} notes${t.channel === 9 ? " · drums" : ""}`;
+      label.append(box, span, small);
+      list.appendChild(label);
+    });
+    $("tracks").classList.toggle("show", tracks.length > 0);
+  }
+
+  const lowerBound = (arr, t, key) => { let lo = 0, hi = arr.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (arr[mid][key] < t) lo = mid + 1; else hi = mid; } return lo; };
+  const currentPos = () => playing ? Math.min(songAt(ctxNow() - outLatency()), duration) : songPos;
+  const outLatency = () => { const raw = Tone.getContext().rawContext; return (raw.outputLatency || 0) + (raw.baseLatency || 0); };
+
+  // Schedule the notes and releases coming up in the next fraction of a second
+  function tick() {
+    if (!playing) return;
+    const now = ctxNow();
+    const horizon = songAt(now + LOOKAHEAD);
+    while (nextIdx < notes.length && notes[nextIdx].start < horizon) {
+      const n = notes[nextIdx++];
+      const at = Math.max(now, ctxAt(n.start));
+      sampler.triggerAttack(toneName(n.midi), at, 0.25 + 0.75 * n.vel);
+      pendingReleases.push({ midi: n.midi, end: n.soundEnd });
+    }
+    pendingReleases.sort((a, b) => a.end - b.end);
+    while (pendingReleases.length && pendingReleases[0].end < horizon) {
+      const r = pendingReleases.shift();
+      sampler.triggerRelease(toneName(r.midi), Math.max(now, ctxAt(r.end)));
+    }
+    if (songAt(now) >= duration + 0.5 && pendingReleases.length === 0 && nextIdx >= notes.length) finish();
+  }
+
+  async function play() {
+    if (!midiData || playing) return;
+    await ensureAudio();
+    if (!samplesReady) { setStatus("Still loading piano sounds — one moment…"); await Tone.loaded(); setStatus(""); }
+    if (songPos >= duration) seekTo(0);
+    anchorCtx = ctxNow() + 0.06;
+    anchorSong = songPos;
+    nextIdx = lowerBound(notes, songPos, "start");
+    pendingReleases = [];
+    playing = true;
+    timer = setInterval(tick, 25);
+    tick();
+    setPlayIcon();
+  }
+  function pause() {
+    if (!playing) return;
+    songPos = currentPos();
+    playing = false;
+    clearInterval(timer);
+    sampler.releaseAll(ctxNow());
+    pendingReleases = [];
+    setPlayIcon();
+  }
+  function stop() { pause(); seekTo(0); }
+  function finish() { pause(); songPos = duration; clearLit(); updateSeekUI(duration); }
+  function clearLit() { playbackOn.clear(); litDirty = true; setPedal(false); }
+  function seekTo(s) {
+    const wasPlaying = playing;
+    if (wasPlaying) pause();
+    songPos = Math.max(0, Math.min(s, duration));
+    // Rebuild which keys are down at this moment
+    playbackOn.clear();
+    keyIdx = 0;
+    while (keyIdx < keyEvents.length && keyEvents[keyIdx].t <= songPos) { const e = keyEvents[keyIdx++]; bump(playbackOn, e.m, e.d); }
+    litDirty = true;
+    rollDirty = true;
+    updateSeekUI(songPos);
+    if (wasPlaying) play();
+  }
+  function setRate(r) {
+    if (playing) { const now = ctxNow(); anchorSong = songAt(now); anchorCtx = now; }
+    rate = r;
+  }
+
+  // Animation: light the keys in step with what's sounding
+  let seeking = false, pedalOn = false;
+  function setPedal(on) { if (on !== pedalOn) { pedalOn = on; $("pedal").classList.toggle("on", on); } }
+  function frame() {
+    if (playing) {
+      const pos = currentPos();
+      while (keyIdx < keyEvents.length && keyEvents[keyIdx].t <= pos) { const e = keyEvents[keyIdx++]; bump(playbackOn, e.m, e.d); }
+      const pi = lowerBound(pedalEvents, pos + 1e-6, "time") - 1;
+      setPedal(pi >= 0 && pedalEvents[pi].down);
+      if (!seeking) updateSeekUI(pos);
+    }
+    renderLit();
+    if (playing || rollDirty) drawRoll(playing ? currentPos() : songPos);
+    requestAnimationFrame(frame);
+  }
+
+  // Falling notes: each note lands on the keyboard as it sounds; the view shows the next few seconds of the song
+  const roll = $("roll"), rctx = roll.getContext("2d");
+  const ROLL_SECONDS = 3;
+  new ResizeObserver(() => { rollDirty = true; }).observe(roll);
+  function roundRect(x, y, w, h, r) {
+    r = Math.min(r, w / 2, h / 2);
+    rctx.beginPath();
+    rctx.moveTo(x + r, y); rctx.arcTo(x + w, y, x + w, y + h, r); rctx.arcTo(x + w, y + h, x, y + h, r);
+    rctx.arcTo(x, y + h, x, y, r); rctx.arcTo(x, y, x + w, y, r); rctx.closePath();
+  }
+  function drawRoll(pos) {
+    rollDirty = false;
+    const dpr = window.devicePixelRatio || 1;
+    const cw = roll.clientWidth, ch = roll.clientHeight;
+    if (!cw || !ch) return;
+    if (roll.width !== Math.round(cw * dpr) || roll.height !== Math.round(ch * dpr)) {
+      roll.width = Math.round(cw * dpr); roll.height = Math.round(ch * dpr);
+    }
+    rctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    rctx.clearRect(0, 0, cw, ch);
+    // Guide lines at each C and F, like the octave groups on the keys below
+    for (let m = LOW; m <= HIGH; m++) {
+      if (m % 12 !== 0 && m % 12 !== 5) continue;
+      const x = Math.round(geom.get(m).left / 100 * cw) + 0.5;
+      rctx.fillStyle = m % 12 === 0 ? "rgba(255,255,255,0.08)" : "rgba(255,255,255,0.035)";
+      rctx.fillRect(x, 0, 1, ch);
+    }
+    const pxPerSec = ch / ROLL_SECONDS;
+    const from = lowerBound(notes, pos - maxNoteLen - 0.01, "start");
+    // White-key notes first, so black-key notes (narrower) sit on top where they overlap
+    for (const pass of [false, true]) {
+      for (let i = from; i < notes.length; i++) {
+        const n = notes[i];
+        if (n.start > pos + ROLL_SECONDS) break;
+        if (n.keyEnd <= pos || isBlack(n.midi) !== pass) continue;
+        const g = geom.get(n.midi);
+        const x = g.left / 100 * cw + 1, w = Math.max(2, g.width / 100 * cw - 2);
+        const yBottom = ch - (n.start - pos) * pxPerSec;
+        const yTop = ch - (n.keyEnd - pos) * pxPerSec;
+        const h = Math.max(3, yBottom - yTop - 1);
+        const sounding = n.start <= pos;
+        const grad = rctx.createLinearGradient(x, 0, x + w, 0);
+        if (pass) { grad.addColorStop(0, sounding ? "#38c6ee" : "#0b7ea6"); grad.addColorStop(1, sounding ? "#1ab1db" : "#086b8e"); }
+        else { grad.addColorStop(0, sounding ? "#8fe3fb" : "#3cc3e8"); grad.addColorStop(1, sounding ? "#5fd0ee" : "#1ab1db"); }
+        rctx.fillStyle = grad;
+        if (sounding) { rctx.shadowColor = "rgba(26,177,219,0.8)"; rctx.shadowBlur = 12; }
+        roundRect(x, yTop, w, h, 4);
+        rctx.fill();
+        rctx.shadowBlur = 0;
+        rctx.strokeStyle = "rgba(0,0,0,0.35)"; rctx.lineWidth = 1;
+        rctx.stroke();
+      }
+    }
+    // A soft glow along the line where notes meet the keys
+    const glow = rctx.createLinearGradient(0, ch - 18, 0, ch);
+    glow.addColorStop(0, "rgba(26,177,219,0)"); glow.addColorStop(1, "rgba(26,177,219,0.18)");
+    rctx.fillStyle = glow; rctx.fillRect(0, ch - 18, cw, 18);
+  }
+  requestAnimationFrame(frame);
+
+  // ---------- Controls ----------
+  function updateSeekUI(pos) {
+    $("curTime").textContent = fmt(pos);
+    $("seek").value = duration ? Math.round(pos / duration * 1000) : 0;
+  }
+  function setPlayIcon() {
+    $("playIcon").innerHTML = playing ? '<path d="M6 5h4v14H6zM14 5h4v14h-4z"/>' : '<path d="M8 5v14l11-7z"/>';
+    $("playBtn").title = playing ? "Pause (Space)" : "Play (Space)";
+  }
+  function setStatus(t) { $("status").textContent = t; }
+
+  $("playBtn").onclick = () => playing ? pause() : play();
+  $("stopBtn").onclick = stop;
+  $("seek").addEventListener("input", () => { seeking = true; $("curTime").textContent = fmt($("seek").value / 1000 * duration); });
+  $("seek").addEventListener("change", () => { seeking = false; seekTo($("seek").value / 1000 * duration); });
+  $("tempo").addEventListener("input", () => { const v = +$("tempo").value; $("tempoOut").textContent = v + "%"; setRate(v / 100); });
+  $("volume").addEventListener("input", () => setVolume(+$("volume").value));
+  $("names").addEventListener("change", () => { showNames = $("names").checked; litDirty = true; });
+  $("falling").addEventListener("change", () => { $("roll").classList.toggle("hidden", !$("falling").checked); rollDirty = true; });
+  $("openBtn").onclick = () => $("fileInput").click();
+  $("fileInput").onchange = e => { const f = e.target.files[0]; if (f) readFile(f); e.target.value = ""; };
+  document.addEventListener("keydown", e => {
+    if (e.code === "Space" && !["INPUT", "BUTTON"].includes(e.target.tagName) && midiData) { e.preventDefault(); playing ? pause() : play(); }
+  });
+
+  function readFile(file) {
+    const reader = new FileReader();
+    reader.onload = () => loadMidi(reader.result, file.name);
+    reader.readAsArrayBuffer(file);
+  }
+  let dragDepth = 0;
+  window.addEventListener("dragenter", e => { e.preventDefault(); dragDepth++; document.body.classList.add("dragging"); });
+  window.addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; document.body.classList.remove("dragging"); } });
+  window.addEventListener("dragover", e => e.preventDefault());
+  window.addEventListener("drop", e => {
+    e.preventDefault(); dragDepth = 0; document.body.classList.remove("dragging");
+    const f = e.dataTransfer.files[0]; if (f) readFile(f);
+  });
+
+  // (for testing: load a MIDI file from a URL)
+  window.__loadMidiUrl = async url => loadMidi(await (await fetch(url)).arrayBuffer(), url.split("/").pop());
+})();
+</script>
+</body>
+</html>
