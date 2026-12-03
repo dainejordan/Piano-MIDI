@@ -256,6 +256,7 @@
   // (e.g. a repeated note that starts just as the previous one ends)
   const RELEASE = 1;     // seconds a released note takes to fade
   const DAMP = 0.08;     // how quickly a still-ringing note fades when the same key is struck again
+  const REPEAT_GAP = 0.08;   // how long (s) a repeated key shows as off before it lights again
   const voices = new Set();
   function startVoice(midi, time, velocity) {
     let closest = sampleMidis[0];
@@ -446,13 +447,18 @@
     all.sort((a, b) => a.start - b.start || a.midi - b.midi);
     // A key struck again takes over from its earlier sound (as the hammer re-strikes the same string): a note still
     // held or pedalled stops as the new one starts, and one still fading out fades the rest of the way quickly
+    // On screen, a repeated key goes dark for a moment before it lights again (up to REPEAT_GAP, less for very quick
+    // repeats), so each repeat can be seen; its falling note ends there too
     const lastByPitch = new Map();
     all.forEach(n => {
       n.fade = RELEASE;
+      n.litEnd = n.keyEnd;
       const prev = lastByPitch.get(n.midi);
       if (prev) {
         if (prev.soundEnd > n.start) prev.soundEnd = Math.max(prev.start + 0.02, n.start);
         if (prev.soundEnd + RELEASE > n.start) prev.fade = Math.max(DAMP, Math.min(RELEASE, n.start - prev.soundEnd + DAMP));
+        const interval = n.start - prev.start;
+        if (interval >= 0.02) prev.litEnd = Math.min(prev.litEnd, n.start - Math.min(REPEAT_GAP, interval * 0.4));
       }
       lastByPitch.set(n.midi, n);
     });
@@ -462,7 +468,7 @@
     pedalEvents.sort((a, b) => a.time - b.time);
     // Key-light changes in time order
     keyEvents = [];
-    notes.forEach(n => { keyEvents.push({ t: n.start, m: n.midi, d: 1 }); keyEvents.push({ t: n.keyEnd, m: n.midi, d: -1 }); });
+    notes.forEach(n => { keyEvents.push({ t: n.start, m: n.midi, d: 1 }); keyEvents.push({ t: n.litEnd, m: n.midi, d: -1 }); });
     keyEvents.sort((a, b) => a.t - b.t || a.d - b.d);
   }
 
@@ -605,11 +611,11 @@
       for (let i = from; i < notes.length; i++) {
         const n = notes[i];
         if (n.start > pos + ROLL_SECONDS) break;
-        if (n.keyEnd <= pos || isBlack(n.midi) !== pass) continue;
+        if (n.litEnd <= pos || isBlack(n.midi) !== pass) continue;
         const g = geom.get(n.midi);
         const x = g.left / 100 * cw + 1, w = Math.max(2, g.width / 100 * cw - 2);
         const yBottom = ch - (n.start - pos) * pxPerSec;
-        const yTop = ch - (n.keyEnd - pos) * pxPerSec;
+        const yTop = ch - (n.litEnd - pos) * pxPerSec;
         const h = Math.max(3, yBottom - yTop - 1);
         const sounding = n.start <= pos;
         const grad = rctx.createLinearGradient(x, 0, x + w, 0);
