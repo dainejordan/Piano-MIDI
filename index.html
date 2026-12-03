@@ -235,21 +235,44 @@
   const NOTE_NAMES = ["C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B"];
   const SAMPLE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
   const isBlack = m => [1, 3, 6, 8, 10].includes(m % 12);
-  const toneName = m => SAMPLE_NAMES[m % 12] + (Math.floor(m / 12) - 1);
   const $ = id => document.getElementById(id);
 
   // ---------- Sound (same Salamander piano + reverb as the app) ----------
   const reverb = new Tone.Reverb({ decay: 2.5, wet: 0.2 }).toDestination();
+  const SAMPLE_NOTES = ["A0", "C1", "D#1", "F#1", "A1", "C2", "D#2", "F#2", "A2", "C3", "D#3", "F#3", "A3", "C4", "D#4",
+    "F#4", "A4", "C5", "D#5", "F#5", "A5", "C6", "D#6", "F#6", "A6", "C7", "D#7", "F#7", "A7", "C8"];
+  const sampleMidis = SAMPLE_NOTES.map(n => SAMPLE_NAMES.indexOf(n.slice(0, -1)) + 12 * (+n.slice(-1) + 1));
   const urls = {};
-  ["A0", "C1", "D#1", "F#1", "A1", "C2", "D#2", "F#2", "A2", "C3", "D#3", "F#3", "A3", "C4", "D#4", "F#4", "A4",
-   "C5", "D#5", "F#5", "A5", "C6", "D#6", "F#6", "A6", "C7", "D#7", "F#7", "A7", "C8"]
-    .forEach(n => urls[n] = n.replace("#", "s") + ".mp3");
+  SAMPLE_NOTES.forEach((n, i) => urls[sampleMidis[i]] = n.replace("#", "s") + ".mp3");
   let samplesReady = false;
-  const sampler = new Tone.Sampler({
-    urls, release: 1, baseUrl: "https://tonejs.github.io/audio/salamander/",
+  const buffers = new Tone.ToneAudioBuffers({
+    urls, baseUrl: "https://tonejs.github.io/audio/salamander/",
     onload: () => { samplesReady = true; setStatus(midiData ? "" : "Piano ready."); },
     onerror: () => setStatus("Couldn't load the piano sounds (check your internet connection)."),
-  }).connect(reverb);
+  });
+  const pianoOut = new Tone.Gain(1).connect(reverb);
+
+  // Every note gets its own voice, so releasing one note never cuts off another of the same pitch
+  // (e.g. a repeated note that starts just as the previous one ends)
+  const RELEASE = 1;     // seconds a released note takes to fade
+  const DAMP = 0.08;     // how quickly a still-ringing note fades when the same key is struck again
+  const voices = new Set();
+  function startVoice(midi, time, velocity) {
+    let closest = sampleMidis[0];
+    for (const s of sampleMidis) if (Math.abs(s - midi) < Math.abs(closest - midi)) closest = s;
+    const buffer = buffers.get(closest);
+    const rate = Math.pow(2, (midi - closest) / 12);
+    const src = new Tone.ToneBufferSource({ url: buffer, playbackRate: rate, fadeOut: RELEASE, curve: "exponential" }).connect(pianoOut);
+    src.start(time, 0, buffer.duration / rate, velocity);
+    const voice = { midi, src, startAt: time };
+    voices.add(voice);
+    src.onended = () => voices.delete(voice);
+    return voice;
+  }
+  function stopVoice(voice, time, fade = RELEASE) {
+    voice.src.fadeOut = fade;
+    voice.src.stop(time);
+  }
   const setVolume = v => { Tone.getDestination().volume.value = v <= 0 ? -Infinity : -5 + 20 * Math.log10(v / 100); };
   setVolume(80);
   const ctxNow = () => Tone.getContext().currentTime;
@@ -324,8 +347,21 @@
   // Playing the keys by hand
   async function ensureAudio() { if (Tone.getContext().state !== "running") await Tone.start(); }
   const live = new Map();   // pointer id -> midi
-  function liveDown(m, vel = 0.7) { ensureAudio(); if (samplesReady) sampler.triggerAttack(toneName(m), Tone.immediate(), vel); bump(liveOn, m, 1); }
-  function liveUp(m) { if (samplesReady) sampler.triggerRelease(toneName(m), Tone.immediate()); bump(liveOn, m, -1); }
+  const liveVoices = new Map();   // midi -> the voice sounding for a key held by hand
+  function liveDown(m, vel = 0.7) {
+    ensureAudio();
+    if (samplesReady) {
+      const now = ctxNow();
+      if (liveVoices.has(m)) stopVoice(liveVoices.get(m), now, DAMP);
+      liveVoices.set(m, startVoice(m, now, vel));
+    }
+    bump(liveOn, m, 1);
+  }
+  function liveUp(m) {
+    const voice = liveVoices.get(m);
+    if (voice) { stopVoice(voice, ctxNow()); liveVoices.delete(m); }
+    bump(liveOn, m, -1);
+  }
   keysEl.addEventListener("pointerdown", e => {
     const k = e.target.closest(".key"); if (!k) return;
     e.preventDefault();
@@ -408,11 +444,16 @@
       });
     });
     all.sort((a, b) => a.start - b.start || a.midi - b.midi);
-    // A key struck again cuts off its earlier sound (as the hammer re-strikes the same string)
+    // A key struck again takes over from its earlier sound (as the hammer re-strikes the same string): a note still
+    // held or pedalled stops as the new one starts, and one still fading out fades the rest of the way quickly
     const lastByPitch = new Map();
     all.forEach(n => {
+      n.fade = RELEASE;
       const prev = lastByPitch.get(n.midi);
-      if (prev && prev.soundEnd > n.start) prev.soundEnd = Math.max(prev.start + 0.02, n.start - 0.005);
+      if (prev) {
+        if (prev.soundEnd > n.start) prev.soundEnd = Math.max(prev.start + 0.02, n.start);
+        if (prev.soundEnd + RELEASE > n.start) prev.fade = Math.max(DAMP, Math.min(RELEASE, n.start - prev.soundEnd + DAMP));
+      }
       lastByPitch.set(n.midi, n);
     });
     notes = all.filter(n => n.midi >= LOW && n.midi <= HIGH);
@@ -456,13 +497,14 @@
     while (nextIdx < notes.length && notes[nextIdx].start < horizon) {
       const n = notes[nextIdx++];
       const at = Math.max(now, ctxAt(n.start));
-      sampler.triggerAttack(toneName(n.midi), at, 0.25 + 0.75 * n.vel);
-      pendingReleases.push({ midi: n.midi, end: n.soundEnd });
+      const voice = startVoice(n.midi, at, 0.25 + 0.75 * n.vel);
+      voice.playback = true;
+      pendingReleases.push({ voice, end: n.soundEnd, fade: n.fade });
     }
     pendingReleases.sort((a, b) => a.end - b.end);
     while (pendingReleases.length && pendingReleases[0].end < horizon) {
       const r = pendingReleases.shift();
-      sampler.triggerRelease(toneName(r.midi), Math.max(now, ctxAt(r.end)));
+      stopVoice(r.voice, Math.max(now, r.voice.startAt, ctxAt(r.end)), r.fade);
     }
     if (songAt(now) >= duration + 0.5 && pendingReleases.length === 0 && nextIdx >= notes.length) finish();
   }
@@ -486,7 +528,9 @@
     songPos = currentPos();
     playing = false;
     clearInterval(timer);
-    sampler.releaseAll(ctxNow());
+    // Let what's sounding ring out, and silence notes scheduled but not yet started (keys held by hand carry on)
+    const now = ctxNow();
+    voices.forEach(v => { if (v.playback) stopVoice(v, now, v.startAt > now ? 0 : RELEASE); });
     pendingReleases = [];
     setPlayIcon();
   }
