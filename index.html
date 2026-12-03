@@ -642,6 +642,18 @@
 
   // Falling notes: each note lands on the keyboard as it sounds; the view shows the next few seconds of the song
   const roll = $("roll"), rctx = roll.getContext("2d");
+  // Falling-note shades, made from the key colour (set by setKeyColor): white-key notes in the colour, black-key notes
+  // darker, and both lighter while they sound
+  let rollColors = null;
+  function makeRollColors(hex) {
+    const rgb = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+    const mix = (target, t) => "#" + rgb.map(c => Math.round(c + (target - c) * t).toString(16).padStart(2, "0")).join("");
+    return {
+      white: [mix(255, 0.18), hex], whiteOn: [mix(255, 0.55), mix(255, 0.35)],
+      black: [mix(0, 0.35), mix(0, 0.45)], blackOn: [mix(255, 0.2), hex],
+      shadow: `rgba(${rgb.join(",")},0.8)`, glow: `rgba(${rgb.join(",")},0)`, glowEdge: `rgba(${rgb.join(",")},0.18)`,
+    };
+  }
   const ROLL_SECONDS = 3;
   new ResizeObserver(() => { rollDirty = true; }).observe(roll);
   function roundRect(x, y, w, h, r) {
@@ -682,10 +694,10 @@
         const h = Math.max(3, yBottom - yTop - 1);
         const sounding = n.start <= pos;
         const grad = rctx.createLinearGradient(x, 0, x + w, 0);
-        if (pass) { grad.addColorStop(0, sounding ? "#38c6ee" : "#0b7ea6"); grad.addColorStop(1, sounding ? "#1ab1db" : "#086b8e"); }
-        else { grad.addColorStop(0, sounding ? "#8fe3fb" : "#3cc3e8"); grad.addColorStop(1, sounding ? "#5fd0ee" : "#1ab1db"); }
+        const shades = pass ? (sounding ? rollColors.blackOn : rollColors.black) : (sounding ? rollColors.whiteOn : rollColors.white);
+        grad.addColorStop(0, shades[0]); grad.addColorStop(1, shades[1]);
         rctx.fillStyle = grad;
-        if (sounding) { rctx.shadowColor = "rgba(26,177,219,0.8)"; rctx.shadowBlur = 12; }
+        if (sounding) { rctx.shadowColor = rollColors.shadow; rctx.shadowBlur = 12; }
         roundRect(x, yTop, w, h, 4);
         rctx.fill();
         rctx.shadowBlur = 0;
@@ -695,7 +707,7 @@
     }
     // A soft glow along the line where notes meet the keys
     const glow = rctx.createLinearGradient(0, ch - 18, 0, ch);
-    glow.addColorStop(0, "rgba(26,177,219,0)"); glow.addColorStop(1, "rgba(26,177,219,0.18)");
+    glow.addColorStop(0, rollColors.glow); glow.addColorStop(1, rollColors.glowEdge);
     rctx.fillStyle = glow; rctx.fillRect(0, ch - 18, cw, 18);
   }
   requestAnimationFrame(frame);
@@ -746,6 +758,8 @@
     root.setProperty("--key-on", hex);
     const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
     root.setProperty("--key-on-text", 0.299 * r + 0.587 * g + 0.114 * b > 170 ? "rgba(0,0,0,.6)" : "rgba(255,255,255,.9)");
+    rollColors = makeRollColors(hex.toLowerCase());
+    rollDirty = true;
   }
   $("keyColor").addEventListener("input", () => { setKeyColor($("keyColor").value); remember("keyColor", $("keyColor").value); });
   $("resetColor").onclick = () => { setKeyColor(DEFAULT_KEY_COLOR); remember("keyColor", DEFAULT_KEY_COLOR); };
