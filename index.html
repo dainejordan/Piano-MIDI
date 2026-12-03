@@ -16,6 +16,8 @@
     --brand-light: #60cefb;
     --brand-deep: #0462a4;
     --orange: #fe8c25;
+    --key-on: #00A5FF;                    /* played keys (changeable in the page) */
+    --key-on-text: rgba(255,255,255,.9);
     --navy: #2d3446;
     --ink: #19191d;
     --page: #111215;
@@ -68,6 +70,18 @@
   .pedal { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; }
   .pedal i { width: 9px; height: 9px; border-radius: 50%; background: #3a3d45; transition: background .08s, box-shadow .08s; }
   .pedal.on i { background: var(--orange); box-shadow: 0 0 8px var(--orange); }
+  .row-break { flex-basis: 100%; height: 0; margin: -4px 0; }
+  .select {
+    height: 32px; padding: 0 30px 0 12px; border-radius: 8px; border: 1px solid var(--line);
+    background: #262931 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0l5 6 5-6z' fill='%239aa1ad'/%3E%3C/svg%3E") no-repeat right 11px center;
+    color: var(--text); font: 700 13px "Lato", sans-serif; appearance: none; -webkit-appearance: none; cursor: pointer;
+  }
+  .select optgroup, .select option { background: #262931; color: var(--text); }
+  .swatch { width: 34px; height: 26px; padding: 0; border: 1px solid var(--line); border-radius: 6px; background: none; cursor: pointer; }
+  .swatch::-webkit-color-swatch-wrapper { padding: 2px; }
+  .swatch::-webkit-color-swatch { border: none; border-radius: 4px; }
+  .swatch::-moz-color-swatch { border: none; border-radius: 4px; }
+  .btn.small { height: 28px; padding: 0 10px; font-size: 12px; }
 
   /* ---------- Keyboard (matched to the reference image) ---------- */
   .kb-scroll {
@@ -132,16 +146,16 @@
     border-radius: 0 0 2px 2px;
   }
   /* Played keys */
-  .white.on { background: #00A5FF; box-shadow: none; }
+  .white.on { background: var(--key-on); box-shadow: none; }
   .white.on::before { display: none; }
-  .black.on { background: #00A5FF; box-shadow: 2px 3px 4px rgba(0,0,0,.35); }
+  .black.on { background: var(--key-on); box-shadow: 2px 3px 4px rgba(0,0,0,.35); }
   .black.on::after { display: none; }
   .roll.hidden { display: none; }
   .octave-mark {
     position: absolute; bottom: 4%; left: 0; right: 0; text-align: center;
     font: 700 10px "Lato", sans-serif; color: #a9a9a9; pointer-events: none;
   }
-  .white.on .octave-mark { color: rgba(255,255,255,.9); }
+  .white.on .octave-mark { color: var(--key-on-text); }
   /* Note names over played keys, set in the fallboard */
   .labels { position: absolute; inset: 0; pointer-events: none; z-index: 5; }
   .label {
@@ -205,9 +219,21 @@
     </div>
     <label class="ctrl">Tempo <input type="range" id="tempo" min="25" max="200" value="100" step="5" /><output id="tempoOut">100%</output></label>
     <label class="ctrl">Volume <input type="range" id="volume" min="0" max="100" value="80" /></label>
-    <label class="toggle"><input type="checkbox" id="names" checked /> Note names</label>
-    <label class="toggle"><input type="checkbox" id="falling" checked /> Falling notes</label>
     <span class="pedal" id="pedal"><i></i>Pedal</span>
+    <div class="row-break"></div>
+    <label class="toggle"><input type="checkbox" id="names" checked /> Note names</label>
+    <label class="ctrl">Accidentals
+      <select id="spelling" class="select" aria-label="How black keys are named">
+        <option value="mixed">Mixed (C♯ E♭ F♯ A♭ B♭)</option>
+        <option value="sharps">Sharps ♯</option>
+        <option value="flats">Flats ♭</option>
+        <optgroup label="Major keys" id="majorKeys"></optgroup>
+        <optgroup label="Minor keys" id="minorKeys"></optgroup>
+      </select>
+    </label>
+    <label class="toggle"><input type="checkbox" id="falling" checked /> Falling notes</label>
+    <label class="ctrl">Key colour <input type="color" id="keyColor" value="#00a5ff" class="swatch" /></label>
+    <button class="btn small" id="resetColor" title="Back to the original blue">Reset</button>
   </div>
 
   <div class="kb-scroll">
@@ -232,7 +258,44 @@
 <script>
 (() => {
   const LOW = 21, HIGH = 108;           // A0 to C8
-  const NOTE_NAMES = ["C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B"];
+  // ---------- Note spelling (as in the Practice with Jonny app) ----------
+  // Black keys as sharps, as flats, mixed (C♯ E♭ F♯ A♭ B♭), or spelled for a key: notes in its signature use its
+  // accidentals (so F♯ major shows E♯ and E♭ minor shows C♭), the other black keys follow the key's sharp or flat
+  // side, and a minor key shows its raised leading tone (e.g. C♯ in D minor)
+  const MIXED_NAMES = ["C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B"];
+  const SHARP_NAMES = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
+  const FLAT_NAMES = ["C", "D♭", "D", "E♭", "E", "F", "G♭", "G", "A♭", "A", "B♭", "B"];
+  const LETTER_PCS = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+  const SHARPS_ORDER = ["F", "C", "G", "D", "A", "E", "B"], FLATS_ORDER = ["B", "E", "A", "D", "G", "C", "F"];
+  const mkKey = (label, tonic, minor, fifths) => ({ id: label.replace("♯", "#").replace("♭", "b"), label: label.replace(/m$/, "") + (minor ? " minor" : " major"), tonic, minor, fifths });
+  const MAJOR_KEYS = [
+    mkKey("C", 0, false, 0), mkKey("G", 7, false, 1), mkKey("D", 2, false, 2), mkKey("A", 9, false, 3),
+    mkKey("E", 4, false, 4), mkKey("B", 11, false, 5), mkKey("F♯", 6, false, 6), mkKey("D♭", 1, false, -5),
+    mkKey("A♭", 8, false, -4), mkKey("E♭", 3, false, -3), mkKey("B♭", 10, false, -2), mkKey("F", 5, false, -1),
+  ];
+  const MINOR_KEYS = [
+    mkKey("Am", 9, true, 0), mkKey("Em", 4, true, 1), mkKey("Bm", 11, true, 2), mkKey("F♯m", 6, true, 3),
+    mkKey("C♯m", 1, true, 4), mkKey("G♯m", 8, true, 5), mkKey("E♭m", 3, true, -6), mkKey("B♭m", 10, true, -5),
+    mkKey("Fm", 5, true, -4), mkKey("Cm", 0, true, -3), mkKey("Gm", 7, true, -2), mkKey("Dm", 2, true, -1),
+  ];
+  function keyNoteNames(k) {
+    const names = ["C", null, "D", null, "E", "F", null, "G", null, "A", null, "B"];
+    const signature = k.fifths >= 0 ? SHARPS_ORDER.slice(0, k.fifths) : FLATS_ORDER.slice(0, -k.fifths);
+    signature.forEach(letter => {
+      const pc = (LETTER_PCS[letter] + (k.fifths >= 0 ? 1 : 11)) % 12;
+      names[pc] = letter + (k.fifths >= 0 ? "♯" : "♭");
+    });
+    if (k.minor) { const lt = (k.tonic + 11) % 12; if (names[lt] === null) names[lt] = SHARP_NAMES[lt]; }
+    return names.map((n, pc) => n ?? (k.fifths > 0 ? SHARP_NAMES[pc] : k.fifths < 0 ? FLAT_NAMES[pc] : MIXED_NAMES[pc]));
+  }
+  const ALL_KEYS = [...MAJOR_KEYS, ...MINOR_KEYS];
+  function namesForSpelling(value) {
+    if (value === "sharps") return SHARP_NAMES;
+    if (value === "flats") return FLAT_NAMES;
+    const k = ALL_KEYS.find(k => "key:" + k.id === value);
+    return k ? keyNoteNames(k) : MIXED_NAMES;
+  }
+  let noteNames = MIXED_NAMES;
   const SAMPLE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
   const isBlack = m => [1, 3, 6, 8, 10].includes(m % 12);
   const $ = id => document.getElementById(id);
@@ -331,12 +394,12 @@
     const kbW = $("keyboard").offsetWidth, fbH = labelsEl.offsetHeight;
     const notes = [...lit].sort((a, b) => a - b);
     const px = c => c / 100 * kbW;
-    const full = Math.max(11, Math.min(20, fbH * 0.42)), small = Math.max(9, full * 0.7);
+    const full = Math.max(13, Math.min(24, fbH * 0.5)), small = Math.max(10, full * 0.72);
     const crowded = notes.some((m, i) => i > 0 && px(centers.get(m)) - px(centers.get(notes[i - 1])) < full * 1.6);
     notes.forEach(m => {
       const el = document.createElement("div");
       el.className = "label";
-      el.textContent = NOTE_NAMES[m % 12];
+      el.textContent = noteNames[m % 12];
       el.style.left = centers.get(m) + "%";
       if (!crowded) { el.style.fontSize = full + "px"; el.style.top = (fbH - full) / 2 + "px"; }
       else { el.style.fontSize = small + "px"; el.style.top = (isBlack(m) ? fbH * 0.12 : fbH * 0.56) + "px"; }
@@ -656,10 +719,41 @@
   $("volume").addEventListener("input", () => setVolume(+$("volume").value));
   $("names").addEventListener("change", () => { showNames = $("names").checked; litDirty = true; });
   $("falling").addEventListener("change", () => { $("roll").classList.toggle("hidden", !$("falling").checked); rollDirty = true; });
+
+  // Display settings, remembered in this browser
+  const remember = (k, v) => { try { localStorage.setItem("pwj-midi-" + k, v); } catch (e) {} };
+  const recall = k => { try { return localStorage.getItem("pwj-midi-" + k); } catch (e) { return null; } };
+
+  // Accidentals: sharps, flats, mixed, or a key
+  const addKeys = (group, keys) => keys.forEach(k => { const o = document.createElement("option"); o.value = "key:" + k.id; o.textContent = k.label; group.appendChild(o); });
+  addKeys($("majorKeys"), MAJOR_KEYS);
+  addKeys($("minorKeys"), MINOR_KEYS);
+  function setSpelling(value) {
+    if (![...$("spelling").options].some(o => o.value === value)) value = "mixed";
+    $("spelling").value = value;
+    noteNames = namesForSpelling(value);
+    litDirty = true;
+  }
+  $("spelling").addEventListener("change", () => { setSpelling($("spelling").value); remember("spelling", $("spelling").value); });
+  setSpelling(recall("spelling") || "mixed");
+
+  // Played-key colour (with dark text on the C marks when the colour is light)
+  const DEFAULT_KEY_COLOR = "#00a5ff";
+  function setKeyColor(hex) {
+    if (!/^#[0-9a-f]{6}$/i.test(hex)) hex = DEFAULT_KEY_COLOR;
+    $("keyColor").value = hex;
+    const root = document.documentElement.style;
+    root.setProperty("--key-on", hex);
+    const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+    root.setProperty("--key-on-text", 0.299 * r + 0.587 * g + 0.114 * b > 170 ? "rgba(0,0,0,.6)" : "rgba(255,255,255,.9)");
+  }
+  $("keyColor").addEventListener("input", () => { setKeyColor($("keyColor").value); remember("keyColor", $("keyColor").value); });
+  $("resetColor").onclick = () => { setKeyColor(DEFAULT_KEY_COLOR); remember("keyColor", DEFAULT_KEY_COLOR); };
+  setKeyColor(recall("keyColor") || DEFAULT_KEY_COLOR);
   $("openBtn").onclick = () => $("fileInput").click();
   $("fileInput").onchange = e => { const f = e.target.files[0]; if (f) readFile(f); e.target.value = ""; };
   document.addEventListener("keydown", e => {
-    if (e.code === "Space" && !["INPUT", "BUTTON"].includes(e.target.tagName) && midiData) { e.preventDefault(); playing ? pause() : play(); }
+    if (e.code === "Space" && !["INPUT", "BUTTON", "SELECT"].includes(e.target.tagName) && midiData) { e.preventDefault(); playing ? pause() : play(); }
   });
 
   function readFile(file) {
